@@ -76,21 +76,3 @@ clean_csv_path = project_path / "cleaned_311_data.csv"
 df_clean.to_csv(clean_csv_path, index=False)
 print("Cleaned data saved:", clean_csv_path)
 
-quality_report = pd.DataFrame({
-    "check": [
-        "Raw rows", "Cleaned rows", "Missing request IDs",
-        "Repeated request IDs", "Invalid date order",
-        "Valid resolution durations", "Usable coordinate pairs"
-    ],
-    "count": [
-        len(df_raw),
-        len(df_clean),
-        df_clean["unique_key"].isna().sum(),
-        df_clean["unique_key"].duplicated().sum(),
-        df_clean["invalid_date_order"].sum(),
-        df_clean["resolution_hours"].count(),
-        df_clean["usable_coordinates"].sum()
-    ]
-})
-
-quality_report.to_csv(project_path / "cleaning_validation_report.csv", index=False)
