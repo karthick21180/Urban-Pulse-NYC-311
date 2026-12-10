@@ -1,78 +1,74 @@
 import pandas as pd
 from pathlib import Path
 
-project_path = Path(__file__).parent
-df_raw = pd.read_csv(project_path / "raw_311_data.csv", dtype="string")
+# 1. Read raw data
+path = Path(__file__).parent
+df = pd.read_csv(path / "raw_311_data.csv", dtype="string")
 
-print("Raw dataset shape:", df_raw.shape)
+print("Raw data shape:", df.shape)
+print(df.head())
+print(df.dtypes)
+print(df.isna().sum())
 
-df_clean = df_raw.copy()
-print(df_clean.isna().sum().sort_values(ascending=False))
+# 2. Clean text columns
+for col in df.columns:
+    df[col] = df[col].str.strip().replace("", pd.NA)
 
-for column in df_clean.columns:
-    df_clean[column] = df_clean[column].str.strip()
-    df_clean[column] = df_clean[column].replace("", pd.NA)
+# 3. Check missing and duplicate IDs
+print("Missing IDs:", df["unique_key"].isna().sum())
+print("Duplicate IDs:", df["unique_key"].duplicated().sum())
 
-print("Missing IDs:", df_clean["unique_key"].isna().sum())
-print("Repeated IDs:", df_clean["unique_key"].duplicated().sum())  
-
+# 4. Convert date columns
 date_columns = [
     "created_date", "closed_date",
     "due_date", "resolution_action_updated_date"
 ]
 
-for column in date_columns:
-    original_dates = df_clean[column].copy()
-    df_clean[column] = pd.to_datetime(
-        original_dates, format="ISO8601", errors="coerce"
-    )
-    parse_errors = original_dates.notna() & df_clean[column].isna()
-    df_clean[column + "_parse_error"] = parse_errors
-    print(column, "- unparseable values:", parse_errors.sum())
+for col in date_columns:
+    original = df[col].copy()
+    df[col] = pd.to_datetime(df[col], format="ISO8601", errors="coerce")
+    df[col + "_parse_error"] = original.notna() & df[col].isna()
+    print(col, "parse errors:", df[col + "_parse_error"].sum())
 
-df_clean["invalid_date_order"] = (
-    df_clean["closed_date"] < df_clean["created_date"]
-)
+# 5. Calculate resolution hours
+df["invalid_date_order"] = df["closed_date"] < df["created_date"]
 
-duration = df_clean["closed_date"] - df_clean["created_date"]
+duration = df["closed_date"] - df["created_date"]
 
-df_clean["resolution_hours"] = (
-    duration.dt.total_seconds() / 3600
-).where(~df_clean["invalid_date_order"])
+df["resolution_hours"] = duration.dt.total_seconds() / 3600
 
-print("Invalid date order:", df_clean["invalid_date_order"].sum())
-print("Valid resolution durations:", df_clean["resolution_hours"].count())
+df.loc[df["invalid_date_order"], "resolution_hours"] = pd.NA
 
-df_clean["is_closed"] = df_clean["closed_date"].notna()
+df["is_closed"] = df["closed_date"].notna()
 
-df_clean["created_year"] = df_clean["created_date"].dt.year
-df_clean["created_month"] = df_clean["created_date"].dt.strftime("%Y-%m")
-df_clean["created_weekday"] = df_clean["created_date"].dt.day_name()
-df_clean["created_hour"] = df_clean["created_date"].dt.hour
+# 6. Create time-based columns
+df["created_year"] = df["created_date"].dt.year
+df["created_month"] = df["created_date"].dt.strftime("%Y-%m")
+df["created_weekday"] = df["created_date"].dt.day_name()
+df["created_hour"] = df["created_date"].dt.hour
 
-for column in ["latitude", "longitude"]:
-    original_values = df_clean[column].copy()
-    df_clean[column] = pd.to_numeric(original_values, errors="coerce")
-    df_clean[column + "_parse_error"] = (
-        original_values.notna() & df_clean[column].isna()
-    )
-    print(column, "- unparseable values:",
-          df_clean[column + "_parse_error"].sum())
+# 7. Clean latitude and longitude
+for col in ["latitude", "longitude"]:
+    original = df[col].copy()
+    df[col] = pd.to_numeric(df[col], errors="coerce")
+    df[col + "_parse_error"] = original.notna() & df[col].isna()
+    print(col, "parse errors:", df[col + "_parse_error"].sum())
 
-df_clean["usable_coordinates"] = (
-    df_clean["latitude"].between(-90, 90)
-    & df_clean["longitude"].between(-180, 180)
+df["usable_coordinates"] = (
+    df["latitude"].between(-90, 90) &
+    df["longitude"].between(-180, 180)
 ).fillna(False)
 
-print("Usable coordinate pairs:", df_clean["usable_coordinates"].sum())
+# 8. Final validation
+print("Invalid dates:", df["invalid_date_order"].sum())
+print("Valid durations:", df["resolution_hours"].count())
+print("Usable coordinates:", df["usable_coordinates"].sum())
+print("Earliest date:", df["created_date"].min())
+print("Latest date:", df["created_date"].max())
+print(df["created_month"].value_counts().sort_index())
+print("Cleaned data shape:", df.shape)
 
-print("Earliest creation:", df_clean["created_date"].min())
-print("Latest creation:", df_clean["created_date"].max())
-print("Records per month:")
-print(df_clean.groupby("created_month").size())
-print("Rows after cleaning:", len(df_clean))    
+# 9. Save cleaned data
+df.to_csv(path / "cleaned_311_data.csv", index=False)
 
-clean_csv_path = project_path / "cleaned_311_data.csv"
-df_clean.to_csv(clean_csv_path, index=False)
-print("Cleaned data saved:", clean_csv_path)
-
+print("Data cleaning completed successfully.")
