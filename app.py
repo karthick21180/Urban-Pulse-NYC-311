@@ -1,156 +1,134 @@
-import os
 
+import os
 import pandas as pd
 import streamlit as st
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 from sqlalchemy.engine import URL
-from sqlalchemy.exc import SQLAlchemyError
 
-st.set_page_config(page_title="Urban Pulse | NYC 311", layout="wide")
-st.title("Urban Pulse | NYC 311")
-st.caption("Explore our sample of 100,000 service requests created January–September 2026.")
+# 1. Page configuration
+st.set_page_config(page_title="Urban Pulse", layout="wide")
+st.title("Urban Pulse - NYC 311")
+st.write("Citizen Complaint Intelligence and Resolution Analytics")
 
+# 2. MySQL connection
+password = os.getenv("MYSQL_PASSWORD")
+if password is None:
+    password = st.sidebar.text_input("MySQL Password", type="password")
 
-@st.cache_data(ttl=600)
-def load_requests():
-    database_url = URL.create(
-        "mysql+pymysql",
-        username=os.environ["MYSQL_USER"],
-        password=os.environ["MYSQL_PASSWORD"],
-        host=os.environ["MYSQL_HOST"],
-        port=int(os.environ["MYSQL_PORT"]),
-        database=os.environ["MYSQL_DATABASE"],
-    )
-    engine = create_engine(database_url)
+if not password:
+    st.info("Enter your MySQL password.")
+    st.stop()
 
-    query = text("""
-        SELECT unique_key, created_date, closed_date, borough,
-               complaint_type, agency, status, resolution_hours
-        FROM service_requests
-    """)
+url = URL.create("mysql+pymysql", username="root",
+                 password=password, host="localhost",
+                 port=3306, database="urban_pulse_db")
 
-    try:
-        with engine.connect() as connection:
-            return pd.read_sql_query(
-                query,
-                connection,
-                parse_dates=["created_date", "closed_date"],
-            )
-    finally:
-        engine.dispose()
-
+engine = create_engine(url)
 
 try:
-    requests_df = load_requests()
-except KeyError as error:
-    st.error(f"MySQL setting {error.args[0]} is missing. Start the app using the PowerShell block.")
+    df = pd.read_sql("SELECT * FROM service_requests", engine)
+except Exception:
+    st.error("MySQL connection failed.")
     st.stop()
-except SQLAlchemyError:
-    st.error("Could not read service_requests. Check that MySQL is running and the login works in Workbench.")
-    st.stop()
+finally:
+    engine.dispose()
 
-requests_df = requests_df.dropna(subset=["created_date"])
+df["created_date"] = pd.to_datetime(df["created_date"])
+df = df.dropna(subset=["created_date"])
 
-if requests_df.empty:
-    st.info("No requests with creation dates were found.")
-    st.stop()
-
-st.sidebar.header("Filters")
-
-first_date = requests_df["created_date"].min().date()
-last_date = requests_df["created_date"].max().date()
-
-date_range = st.sidebar.date_input(
-    "Request creation date",
-    value=(first_date, last_date),
-    min_value=first_date,
-    max_value=last_date,
-)
-
-boroughs = st.sidebar.multiselect(
-    "Borough",
-    options=sorted(requests_df["borough"].dropna().unique()),
-    help="Leave empty to include all boroughs.",
-)
-
-complaint_types = st.sidebar.multiselect(
-    "Complaint type",
-    options=sorted(requests_df["complaint_type"].dropna().unique()),
-    help="Leave empty to include all complaint types.",
-)
-
-if len(date_range) != 2:
-    st.info("Select both a start date and an end date.")
+if df.empty:
+    st.warning("No data available.")
     st.stop()
 
-start_date, end_date = date_range
-end_exclusive = pd.Timestamp(end_date) + pd.Timedelta(days=1)
+# 3. Sidebar navigation and filters
+page = st.sidebar.radio("Navigation", [
+    "Dashboard", "Complaint Analysis",
+    "Resolution Analysis", "View Data"
+])
 
-filtered = requests_df.loc[
-    (requests_df["created_date"] >= pd.Timestamp(start_date))
-    & (requests_df["created_date"] < end_exclusive)
-]
+borough = st.sidebar.multiselect("Borough", sorted(df["borough"].dropna().unique()))
+complaint = st.sidebar.multiselect("Complaint Type", sorted(df["complaint_type"].dropna().unique()))
+dates = st.sidebar.date_input("Date Range", (
+    df["created_date"].min().date(), df["created_date"].max().date()
+))
 
-if boroughs:
-    filtered = filtered.loc[filtered["borough"].isin(boroughs)]
-
-if complaint_types:
-    filtered = filtered.loc[filtered["complaint_type"].isin(complaint_types)]
-
-if filtered.empty:
-    st.info("No requests match the selected filters.")
+if len(dates) != 2:
     st.stop()
 
-total_requests = filtered["unique_key"].nunique()
-recorded_closed = filtered["closed_date"].notna()
-closure_rate = recorded_closed.mean() * 100
-no_closure_date = filtered["closed_date"].isna().sum()
+if borough:
+    df = df[df["borough"].isin(borough)]
 
-durations = filtered["resolution_hours"].dropna()
-valid_durations = durations[durations >= 0]
+if complaint:
+    df = df[df["complaint_type"].isin(complaint)]
 
-median_display = "N/A"
-over_72_display = "N/A"
+df = df[df["created_date"].dt.date.between(dates[0], dates[1])]
 
-if not valid_durations.empty:
-    median_display = f"{valid_durations.median():,.2f} h"
-    over_72_display = f"{(valid_durations > 72).mean() * 100:.2f}%"
+if df.empty:
+    st.warning("No matching records.")
+    st.stop()
 
-col1, col2, col3, col4, col5 = st.columns(5)
-col1.metric("Total requests", f"{total_requests:,}")
-col2.metric("Recorded closure rate", f"{closure_rate:.2f}%")
-col3.metric("No closure date", f"{no_closure_date:,}")
-col4.metric("Median resolution", median_display)
-col5.metric("Over 72 hours", over_72_display)
+# 4. Valid resolution durations
+valid = df[df["resolution_hours"] >= 0]
+closed = df["closed_date"].notna()
 
-st.caption(
-    "Recorded closure means a closure date is present. "
-    "Median resolution and the percentage over 72 hours use valid durations only."
-)
+# 5. Dashboard
+if page == "Dashboard":
+    c1, c2, c3, c4, c5 = st.columns(5)
 
-left, right = st.columns(2)
+    c1.metric("Total Requests", df["unique_key"].nunique())
+    c2.metric("Closure Rate", f"{closed.mean()*100:.2f}%")
+    c3.metric("Open Requests", (~closed).sum())
 
-with left:
-    st.subheader("Top 10 complaint types")
-    complaint_counts = filtered["complaint_type"].value_counts().head(10)
-    st.bar_chart(complaint_counts.rename("Requests"))
+    if valid.empty:
+        c4.metric("Median Resolution", "N/A")
+        c5.metric("Over 72 Hours", "N/A")
+    else:
+        c4.metric("Median Resolution", f"{valid['resolution_hours'].median():.2f} hrs")
+        c5.metric("Over 72 Hours", f"{(valid['resolution_hours'] > 72).mean()*100:.2f}%")
 
-with right:
-    st.subheader("Requests by borough")
-    borough_counts = filtered["borough"].value_counts()
-    st.bar_chart(borough_counts.rename("Requests"))
+    st.subheader("Requests by Borough")
+    st.bar_chart(df["borough"].value_counts())
 
-st.subheader("Monthly request volume in the filtered sample")
-monthly_counts = (
-    filtered.groupby(filtered["created_date"].dt.to_period("M"))
-    .size()
-    .sort_index()
-)
-monthly_counts.index = monthly_counts.index.astype(str)
-st.line_chart(monthly_counts.rename("Requests"))
+    st.subheader("Monthly Request Trend - Sample")
+    st.line_chart(df["created_month"].value_counts().sort_index())
 
-st.subheader("Latest 100 matching requests")
-st.dataframe(
-    filtered.sort_values("created_date", ascending=False).head(100),
-    hide_index=True,
-)
+# 6. Complaint analysis
+elif page == "Complaint Analysis":
+    st.subheader("Top 10 Complaints")
+    st.bar_chart(df["complaint_type"].value_counts().head(10))
+
+    st.subheader("Agency Workload")
+    st.bar_chart(df["agency"].value_counts())
+
+    st.subheader("Request Status")
+    st.bar_chart(df["status"].value_counts())
+
+    st.subheader("Hourly Demand")
+    st.bar_chart(df["created_hour"].value_counts().sort_index())
+
+# 7. Resolution analysis
+elif page == "Resolution Analysis":
+    if valid.empty:
+        st.info("No valid resolution durations.")
+    else:
+        st.subheader("Descriptive Statistics")
+        st.dataframe(valid["resolution_hours"].describe())
+
+        st.subheader("Median Resolution by Complaint")
+        st.bar_chart(valid.groupby("complaint_type")["resolution_hours"].median().nlargest(10))
+
+        st.subheader("Median Resolution by Agency")
+        st.bar_chart(valid.groupby("agency")["resolution_hours"].median())
+
+    st.subheader("Closure Rate by Borough")
+    st.bar_chart(closed.groupby(df["borough"]).mean() * 100)
+
+# 8. View data
+else:
+    st.subheader("Filtered Service Requests")
+    st.dataframe(df.head(100))
+
+st.caption("Open requests means no recorded closure date. "
+           "Closure does not indicate satisfaction. "
+           "72 hours is not an official SLA.")
+
